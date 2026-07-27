@@ -468,12 +468,15 @@ export async function getPopularitySnapshotsForArtist(
   artistId: string,
   limit = 90,
 ) {
+  // Take the MOST RECENT `limit` snapshots (desc + take), then flip back to
+  // chronological order for charting. Ordering asc here would cap the result at
+  // the OLDEST N and silently drop recent history once an entity exceeds `limit`.
   const snapshots = await prisma.artistPopularitySnapshot.findMany({
     where: { artistId },
-    orderBy: { takenAt: "asc" },
+    orderBy: { takenAt: "desc" },
     take: limit,
   });
-  return snapshots.map((s) => ({
+  return snapshots.reverse().map((s) => ({
     capturedAt: s.takenAt,
     spotifyPopularity: s.popularity,
     spi: calculateSpi(s.popularity),
@@ -484,12 +487,14 @@ export async function getPopularitySnapshotsForTrack(
   trackId: string,
   limit = 90,
 ) {
+  // Most recent `limit` snapshots, returned oldest-first for charting. See the
+  // artist variant above for why asc + take is wrong.
   const snapshots = await prisma.trackPopularitySnapshot.findMany({
     where: { trackId },
-    orderBy: { takenAt: "asc" },
+    orderBy: { takenAt: "desc" },
     take: limit,
   });
-  return snapshots.map((s) => ({
+  return snapshots.reverse().map((s) => ({
     capturedAt: s.takenAt,
     spotifyPopularity: s.popularity,
     spi: calculateSpi(s.popularity),
