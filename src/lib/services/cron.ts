@@ -58,6 +58,19 @@ async function releaseLock() {
 /**
  * Log cron execution summary to EventLog
  */
+/** Collapse errors to "message × count" so a systemic failure is obvious at a glance. */
+function summarizeErrors(errors: Array<{ error: string }>, max = 3) {
+  const counts = new Map<string, number>();
+  for (const { error } of errors) {
+    const key = error.split("\n")[0].slice(0, 160);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, max)
+    .map(([message, count]) => `${count}× ${message}`);
+}
+
 async function logCronExecution(summary: {
   processed: number;
   success: number;
@@ -67,6 +80,8 @@ async function logCronExecution(summary: {
   trackSuccess?: number;
   trackFailed?: number;
   error?: string;
+  artistErrorSamples?: string[];
+  trackErrorSamples?: string[];
 }) {
   try {
     await prisma.eventLog.create({
@@ -184,7 +199,16 @@ export async function runSnapshotCron() {
       trackProcessed: trackIds.length,
       trackSuccess: trackResults.length,
       trackFailed: trackErrors.length,
-      error: errors.length > 0 ? `${errors.length} artists failed` : undefined,
+      // Record WHY things failed. Counts alone hid a 100% track failure for 24 days.
+      artistErrorSamples: errors.length ? summarizeErrors(errors) : undefined,
+      trackErrorSamples: trackErrors.length ? summarizeErrors(trackErrors) : undefined,
+      error:
+        [
+          errors.length ? `${errors.length} artists failed` : "",
+          trackErrors.length ? `${trackErrors.length} tracks failed` : "",
+        ]
+          .filter(Boolean)
+          .join("; ") || undefined,
     };
 
     // Log execution summary

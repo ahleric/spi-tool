@@ -667,7 +667,31 @@ export async function recordArtistFromSpotify(artistId: string) {
 
 export async function recordTrackFromSpotify(trackId: string, artistId?: string) {
   const track = await getTrackById(trackId);
-  const owningArtistId = artistId ?? track.artists?.[0]?.id;
+
+  // Resolve the owning artist without breaking the Track.artistId foreign key.
+  // Prefer an explicit id, then the row we already store (guaranteed to satisfy
+  // the FK), and only then Spotify's primary artist — which is frequently an
+  // artist we have never indexed (collabs, "various artists" style credits).
+  let owningArtistId = artistId;
+  if (!owningArtistId) {
+    const existing = await prisma.track.findUnique({
+      where: { id: trackId },
+      select: { artistId: true },
+    });
+    owningArtistId = existing?.artistId ?? track.artists?.[0]?.id;
+  }
+  if (!owningArtistId) {
+    throw new Error(`Cannot resolve owning artist for track ${trackId}`);
+  }
+  // Make sure the artist row exists, otherwise the upsert below trips the FK.
+  const artistExists = await prisma.artist.findUnique({
+    where: { id: owningArtistId },
+    select: { id: true },
+  });
+  if (!artistExists) {
+    await recordArtistFromSpotify(owningArtistId);
+  }
+
   const imageUrl = topImage(track.album?.images);
 
   // Single-track, user-triggered path: one extra album request is safe (no burst).
