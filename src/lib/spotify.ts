@@ -1,5 +1,6 @@
 import axios, { AxiosRequestConfig } from "axios";
 import { randomUUID } from "crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 const SPOTIFY_ACCOUNTS_URL = "https://accounts.spotify.com/api/token";
@@ -273,6 +274,98 @@ export async function getTrackById(trackId: string) {
 
 export async function getAlbumById(albumId: string) {
   return spotifyRequest<SpotifyAlbum>(`/albums/${albumId}`);
+}
+
+export async function getArtistsByIds(ids: string[]): Promise<SpotifyArtist[]> {
+  const out: SpotifyArtist[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const data = await spotifyRequest<{ artists: (SpotifyArtist | null)[] }>(
+      `/artists?ids=${chunk.join(",")}`,
+    );
+    for (const artist of data.artists ?? []) {
+      if (artist) out.push(artist);
+    }
+  }
+  return out;
+}
+
+/**
+ * Insert one snapshot per entity per UTC day in a single statement.
+ * Used by the daily cron so full-catalogue coverage stays a handful of queries
+ * instead of one round trip per row.
+ */
+export async function saveSnapshotsBulk(
+  kind: "artist" | "track",
+  rows: Array<{ id: string; popularity: number }>,
+) {
+  if (!rows.length) return;
+  const now = new Date();
+  const snapshotDay = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0),
+  );
+  const values = rows.map(
+    (r) =>
+      Prisma.sql`(${randomUUID()}, ${r.id}, ${r.popularity}, ${now}, ${snapshotDay})`,
+  );
+
+  if (kind === "artist") {
+    await prisma.$executeRaw`
+      INSERT INTO "ArtistPopularitySnapshot" ("id", "artistId", "popularity", "takenAt", "snapshotDay")
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT ("artistId", "snapshotDay")
+      DO UPDATE SET "popularity" = EXCLUDED."popularity", "takenAt" = EXCLUDED."takenAt"
+    `;
+  } else {
+    await prisma.$executeRaw`
+      INSERT INTO "TrackPopularitySnapshot" ("id", "trackId", "popularity", "takenAt", "snapshotDay")
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT ("trackId", "snapshotDay")
+      DO UPDATE SET "popularity" = EXCLUDED."popularity", "takenAt" = EXCLUDED."takenAt"
+    `;
+  }
+}
+
+/**
+ * Update popularity/spi for many rows in one statement. Row-at-a-time updates
+ * across ~2k tracks cost minutes of round trips — far past the serverless budget.
+ */
+export async function updatePopularityBulk(
+  kind: "artist" | "track",
+  rows: Array<{ id: string; popularity: number; followers?: number }>,
+) {
+  if (!rows.length) return;
+  const now = new Date();
+
+  if (kind === "artist") {
+    const values = rows.map(
+      (r) =>
+        Prisma.sql`(${r.id}, ${r.popularity}::int, ${calculateSpi(r.popularity)}::double precision, ${r.followers ?? 0}::int)`,
+    );
+    await prisma.$executeRaw`
+      UPDATE "Artist" AS a
+      SET "popularity" = v.popularity,
+          "spi" = v.spi,
+          "followers" = v.followers,
+          "updatedAt" = ${now}
+      FROM (VALUES ${Prisma.join(values)}) AS v(id, popularity, spi, followers)
+      WHERE a."id" = v.id
+    `;
+    return;
+  }
+
+  const values = rows.map(
+    (r) =>
+      Prisma.sql`(${r.id}, ${r.popularity}::int, ${calculateSpi(r.popularity)}::double precision)`,
+  );
+  await prisma.$executeRaw`
+    UPDATE "Track" AS t
+    SET "popularity" = v.popularity,
+        "spi" = v.spi,
+        "updatedAt" = ${now}
+    FROM (VALUES ${Prisma.join(values)}) AS v(id, popularity, spi)
+    WHERE t."id" = v.id
+  `;
 }
 
 // Batch fetch (rate-limit friendly): Spotify allows up to 50 tracks / 20 albums per request.

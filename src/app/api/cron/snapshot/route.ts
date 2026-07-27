@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { runSnapshotCron } from "@/lib/services/cron";
 
+// Give the sweep room to run; the job also self-limits via its own time budget.
+export const maxDuration = 60;
+
 function extractCronSecret(request: Request): string | null {
   const fromHeader = request.headers.get("x-cron-key");
   const auth = request.headers.get("authorization");
