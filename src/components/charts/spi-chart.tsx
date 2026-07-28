@@ -58,23 +58,36 @@ export function SpiChart({ points, title }: Props) {
   }, [range, customStart, customEnd]);
 
   // Filter raw points by the selected date range (before de-duping below).
-  const rangedPoints = useMemo(() => {
-    if (!points?.length) return [];
+  // `fellBack` means the preset window was too sparse to plot, so we show the
+  // full history instead of an empty chart — snapshot coverage is not guaranteed
+  // to be daily, and a blank chart reads as "the data is gone".
+  const { rangedPoints, fellBack } = useMemo(() => {
+    if (!points?.length) return { rangedPoints: [], fellBack: false };
 
     if (range === "custom") {
       // Ignore an incomplete custom range instead of blanking the chart.
-      if (!customStart || !customEnd) return points;
+      if (!customStart || !customEnd) return { rangedPoints: points, fellBack: false };
       const start = dayjs(customStart).startOf("day");
       const end = dayjs(customEnd).endOf("day");
-      return points.filter((point) => {
-        const captured = dayjs(point.capturedAt);
-        return !captured.isBefore(start) && !captured.isAfter(end);
-      });
+      return {
+        rangedPoints: points.filter((point) => {
+          const captured = dayjs(point.capturedAt);
+          return !captured.isBefore(start) && !captured.isAfter(end);
+        }),
+        fellBack: false,
+      };
     }
 
     const days = range === "7d" ? 7 : 28;
     const cutoff = dayjs().subtract(days, "day").startOf("day");
-    return points.filter((point) => !dayjs(point.capturedAt).isBefore(cutoff));
+    const within = points.filter(
+      (point) => !dayjs(point.capturedAt).isBefore(cutoff),
+    );
+    // Need at least two points to draw a trend line.
+    if (within.length < 2 && points.length > within.length) {
+      return { rangedPoints: points, fellBack: true };
+    }
+    return { rangedPoints: within, fellBack: false };
   }, [points, range, customStart, customEnd]);
 
   // No history at all: keep the original empty state, no controls to show.
@@ -195,6 +208,12 @@ export function SpiChart({ points, title }: Props) {
           ))}
         </div>
       </div>
+
+      {fellBack ? (
+        <p className="mb-3 md:mb-4 text-xs text-slate-400">
+          {t(locale, "rangeFellBack")}
+        </p>
+      ) : null}
 
       {range === "custom" ? (
         <div className="mb-3 md:mb-4 flex flex-wrap items-center gap-2 text-xs md:text-sm text-slate-400">
