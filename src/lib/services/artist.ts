@@ -245,7 +245,18 @@ export async function getArtistDetail(params: {
     const allTracks = Array.from(merged.values()).sort(
       (a, b) => (b.spi ?? 0) - (a.spi ?? 0),
     );
-    const tracks = allTracks.slice(0, 10) as any[];
+
+    // Tracks we already hold are the ones being actively followed, so they keep
+    // their seat even when Spotify's hits outscore them — a promoted release
+    // sitting at #11 behind an artist's back catalogue is exactly the case this
+    // table exists to show. Spotify-only entries fill whatever slots remain.
+    const trackedIds = new Set(catalogTracks.map((t) => t.id));
+    const trackedRows = allTracks.filter((t) => trackedIds.has(t.id)).slice(0, 30);
+    const otherRows = allTracks.filter((t) => !trackedIds.has(t.id));
+    const slots = Math.max(10, trackedRows.length);
+    const tracks = [...trackedRows, ...otherRows]
+      .slice(0, slots)
+      .sort((a, b) => (b.spi ?? 0) - (a.spi ?? 0)) as any[];
 
     return {
       artist: ensuredArtist,

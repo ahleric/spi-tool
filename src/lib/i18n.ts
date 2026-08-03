@@ -75,7 +75,7 @@ export const translations = {
     totalTracks: "曲目数量",
     firstIndexed: "首次收录",
     indexing: "采集中…",
-    topTracks: "流行指数 TOP 10 歌曲",
+    topTracks: "歌曲流行指数排行",
     topTracksDesc: "共 {count} 首，按流行指数降序",
     noTracks: "暂无歌曲",
     
@@ -153,7 +153,7 @@ export const translations = {
     totalTracks: "Total Tracks",
     firstIndexed: "First Indexed",
     indexing: "Indexing…",
-    topTracks: "Top 10 Tracks by Popularity",
+    topTracks: "Tracks by Popularity",
     topTracksDesc: "{count} tracks, sorted by popularity descending",
     noTracks: "No tracks available",
     
