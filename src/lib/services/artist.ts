@@ -188,21 +188,75 @@ export async function getArtistDetail(params: {
       });
     }
 
-    // Convert UTrack to Track format for the table
-    const tracks = topTracks.map((t) => ({
-      id: t.id,
-      name: t.name,
-      artistId: t.artistId,
-      album: t.albumName,
-      previewUrl: undefined,
-      spotifyUrl: `https://open.spotify.com/track/${t.id}`,
-      durationMs: t.duration_ms,
-      popularity: t.popularity,
-      spi: calculateSpi(t.popularity),
-      imageUrl: t.imageUrl,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })) as any[];
+    // Build the table from BOTH sources. Spotify's top-tracks endpoint reflects
+    // its own US-market ranking, so on its own it silently omits tracks we
+    // actively track — including, frequently, the highest scoring one. Merge our
+    // catalogue with Spotify's list, de-dupe by track id, and order by SPI so the
+    // table matches the number it claims to be sorted by.
+    // Different releases of the same song (single vs album cut) are genuinely
+    // distinct Spotify tracks with distinct scores, so both are kept; the album
+    // column tells them apart.
+    const catalogTracks = await prisma.track
+      .findMany({
+        where: { artistId },
+        orderBy: { spi: "desc" },
+        take: 100,
+      })
+      .catch((err) => {
+        logBackgroundFailure("load_catalog_tracks_failed", err, { artistId });
+        return [];
+      });
+
+    const merged = new Map<string, any>();
+    for (const t of catalogTracks) {
+      merged.set(t.id, {
+        id: t.id,
+        name: t.name,
+        artistId: t.artistId,
+        album: t.album,
+        previewUrl: t.previewUrl ?? undefined,
+        spotifyUrl: t.spotifyUrl ?? `https://open.spotify.com/track/${t.id}`,
+        durationMs: t.durationMs ?? 0,
+        popularity: t.popularity ?? 0,
+        spi: t.spi ?? calculateSpi(t.popularity ?? 0),
+        imageUrl: t.imageUrl ?? undefined,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+      });
+    }
+    for (const t of topTracks) {
+      if (merged.has(t.id)) continue; // stored row already carries fresher fields
+      merged.set(t.id, {
+        id: t.id,
+        name: t.name,
+        artistId: t.artistId,
+        album: t.albumName,
+        previewUrl: undefined,
+        spotifyUrl: `https://open.spotify.com/track/${t.id}`,
+        durationMs: t.duration_ms,
+        popularity: t.popularity,
+        spi: calculateSpi(t.popularity),
+        imageUrl: t.imageUrl,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    }
+
+    const allTracks = Array.from(merged.values()).sort(
+      (a, b) => (b.spi ?? 0) - (a.spi ?? 0),
+    );
+
+    // Tracks we already hold are the ones being actively followed, so they keep
+    // their seat even when Spotify's hits outscore them — a promoted release
+    // sitting at #11 behind an artist's back catalogue is exactly the case this
+    // table exists to show. Spotify-only entries fill whatever slots remain.
+    const trackedIds = new Set(catalogTracks.map((t) => t.id));
+    const trackedRows = allTracks.filter((t) => trackedIds.has(t.id)).slice(0, 30);
+    const otherRows = allTracks.filter((t) => !trackedIds.has(t.id));
+    const slots = Math.max(10, trackedRows.length);
+    const tracks = [...trackedRows, ...otherRows]
+      .slice(0, slots)
+      .sort((a, b) => (b.spi ?? 0) - (a.spi ?? 0)) as any[];
 
     return {
       artist: ensuredArtist,
@@ -218,7 +272,7 @@ export async function getArtistDetail(params: {
       pagination: {
         page: 1,
         pageSize: 10,
-        total: topTracks.length, // 显示的是前10首
+        total: allTracks.length, // every track we know about, not just the shown page
         totalPages: 1,
       },
     };
